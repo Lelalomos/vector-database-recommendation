@@ -1,0 +1,99 @@
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.9.5
+    container_name: ${QDRANT_CONTAINER_NAME}
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_HTTP_PORT}:6333"
+      - "${QDRANT_GRPC_PORT}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - backend
+    environment:
+      RUST_LOG: info
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY}
+      QDRANT__SERVICE__READ_ONLY_API_KEY: ${QDRANT_READ_ONLY_API_KEY}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -lc 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    logging: *default-logging
+
+  qdrant-import:
+    build:
+      context: ..
+      dockerfile: vector_db/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/qdrant-import.done"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    environment:
+      QDRANT_URL: ${QDRANT_URL}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION}
+      QDRANT_DATASET_COLLECTION: ${QDRANT_DATASET_COLLECTION}
+      QDRANT_IMPORT_MODE: ${QDRANT_IMPORT_MODE}
+      QDRANT_API_KEY: ${QDRANT_API_KEY}
+      QDRANT_READ_ONLY_API_KEY: ${QDRANT_READ_ONLY_API_KEY}
+      QDRANT_FIELD_WEIGHTS_PATH: /workspace/vector_db/field_weights.json
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: /workspace
+    working_dir: /workspace
+    networks:
+      - backend
+    logging: *default-logging
+    command:
+      [
+        "sh",
+        "-c",
+        "rm -f /tmp/qdrant-import.done && python vector_db/scripts/import_csv_to_qdrant.py && touch /tmp/qdrant-import.done && tail -f /dev/null",
+      ]
+
+  qdrant-tests:
+    build:
+      context: ..
+      dockerfile: vector_db/Dockerfile
+    profiles: ["test"]
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      qdrant-import:
+        condition: service_healthy
+    environment:
+      QDRANT_URL: ${QDRANT_URL}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION}
+      QDRANT_DATASET_COLLECTION: ${QDRANT_DATASET_COLLECTION}
+      QDRANT_IMPORT_MODE: ${QDRANT_IMPORT_MODE}
+      QDRANT_API_KEY: ${QDRANT_API_KEY}
+      QDRANT_READ_ONLY_API_KEY: ${QDRANT_READ_ONLY_API_KEY}
+      QDRANT_FIELD_WEIGHTS_PATH: /workspace/vector_db/field_weights.json
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: /workspace
+    working_dir: /workspace
+    networks:
+      - backend
+    logging: *default-logging
+    command: ["pytest", "-q", "tests/test_qdrant_integration.py", "tests/test_qdrant_csv_import.py", "tests/test_qdrant_auth.py", "tests/test_qdrant_import_verify.py"]
+
+volumes:
+  qdrant_data:
+
+networks:
+  backend:
+    name: ${SHARED_NETWORK_NAME}
